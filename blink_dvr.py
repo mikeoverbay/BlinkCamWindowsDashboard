@@ -27,6 +27,12 @@ config.read(CONFIG_PATH)
 OUTPUT_DIR = Path(config["download"]["output_dir"])
 POLL_INTERVAL = int(config["download"]["poll_interval_seconds"])
 DELETE_AFTER_DAYS = int(config["download"]["delete_after_days"])
+# How far back each poll asks Blink for clips. Raise it (e.g. 720 = 30 days)
+# to pull down older clips that are still in Blink's cloud.
+LOOKBACK_HOURS = max(1, config["download"].getint("lookback_hours", fallback=24))
+# blinkpy returns ~25 clips per page and stops at the first empty page, so a
+# generous cap costs nothing on a normal poll.
+MAX_PAGES = max(10, LOOKBACK_HOURS // 24 * 10 + 10)
 LOG_DIR = Path(config["logging"]["log_dir"])
 
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -41,6 +47,12 @@ logging.basicConfig(
     handlers=[log_handler, logging.StreamHandler(sys.stdout)],
 )
 log = logging.getLogger("blink_dvr")
+
+# blinkpy logs "already exists, skipping..." at INFO for every clip it has
+# already downloaded, on every poll. That is normal, not an error, so keep it
+# out of the log unless the level is set to DEBUG.
+if logging.getLogger().getEffectiveLevel() > logging.DEBUG:
+    logging.getLogger("blinkpy").setLevel(logging.WARNING)
 
 
 def load_creds():
@@ -86,12 +98,12 @@ async def download_new_clips(blink):
         match_event_to_file,
     )
 
-    since = (datetime.now(timezone.utc) - timedelta(hours=24)).strftime(
+    # blinkpy parses this string as LOCAL time, so it must be local, not UTC
+    # (a UTC string silently shortens the window by the PC's UTC offset).
+    since = (datetime.now() - timedelta(hours=LOOKBACK_HOURS)).strftime(
         "%Y/%m/%d %H:%M:%S"
     )
-    log.info(f"Polling for clips since {since} UTC")
-
-    await blink.get_videos_metadata()
+    log.info(f"Polling for clips since {since} local time ({LOOKBACK_HOURS}h back)")
 
     before = set(OUTPUT_DIR.rglob("*.mp4"))
 
@@ -99,7 +111,7 @@ async def download_new_clips(blink):
         path=str(OUTPUT_DIR),
         since=since,
         camera="all",
-        stop=10,
+        stop=MAX_PAGES,
         delay=1,
     )
 
@@ -110,17 +122,22 @@ async def download_new_clips(blink):
     if new_files:
         log.info(f"Downloaded {len(new_files)} new clip(s); fetching metadata")
         try:
-            api_since = (datetime.now(timezone.utc) - timedelta(hours=24)).strftime(
-                "%Y-%m-%dT%H:%M:%S+0000"
-            )
-            url = (
-                f"{blink.urls.base_url}/api/v1/accounts/{blink.account_id}"
-                f"/media/changed?since={api_since}&page=1"
-            )
-            resp = await blink.auth.query(
-                url=url, headers=blink.auth.header, reqtype="get", json_resp=True
-            )
-            events = resp.get("media", []) if isinstance(resp, dict) else []
+            api_since = (
+                datetime.now(timezone.utc) - timedelta(hours=LOOKBACK_HOURS)
+            ).strftime("%Y-%m-%dT%H:%M:%S+0000")
+            events = []
+            for page in range(1, MAX_PAGES + 1):
+                url = (
+                    f"{blink.urls.base_url}/api/v1/accounts/{blink.account_id}"
+                    f"/media/changed?since={api_since}&page={page}"
+                )
+                resp = await blink.auth.query(
+                    url=url, headers=blink.auth.header, reqtype="get", json_resp=True
+                )
+                page_events = resp.get("media", []) if isinstance(resp, dict) else []
+                if not page_events:
+                    break
+                events.extend(page_events)
 
             sidecar_count = 0
             for event in events:

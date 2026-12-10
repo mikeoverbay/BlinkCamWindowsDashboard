@@ -104,6 +104,8 @@ output_dir — where you want clips saved (defaults to C:\BlinkDVR - SHARED\clip
 
 The other settings have sensible defaults; leave them alone unless you want to change polling frequency or retention.
 
+lookback_hours — how far back each poll asks Blink's cloud for clips (default 24). The dashboard's Recorded Clips date filter only searches clips already downloaded to your PC, so to get older cloud clips, raise this (e.g. `720` for 30 days), restart `blink_dvr.py`, and let one poll finish. You can set it back to 24 afterward.
+
 ### 5. First Login (One-Time Setup)
 
 This walks through Blink's 2FA flow and saves OAuth tokens so future runs are silent:
@@ -270,6 +272,10 @@ Check in this order:
 5. Does the Blink phone app's Clip Roll show recent clips? If yes but local doesn't, there's a script issue. If no, Blink isn't recording.
 6. Check the poller log: `C:\BlinkDVR\logs\blink_dvr.log`
 
+A log line ending in `already exists, skipping...` is not an error. It only means that clip was downloaded on an earlier poll. These lines are now hidden unless `level = DEBUG` is set in `settings.ini`.
+
+If a clip is older than 24 hours, see `lookback_hours` in Step 4.
+
 ### "BlinkTwoFARequiredError"
 
 Your saved tokens expired. Delete `config/credentials.json` and re-run `python first_login.py`.
@@ -285,7 +291,9 @@ python arm_control.py enable "Mini - white"
 
 ### Multiple Python processes running
 
-If `tasklist | findstr python` shows more than 2 processes, you've accidentally started extra copies. Kill them all and restart:
+`tasklist | findstr python` normally shows **4** `python.exe` processes: 2 for the clip poller and 2 for the web dashboard. (Inside a virtual environment, `venv\Scripts\python.exe` is a small launcher that starts the real Python interpreter, so each script appears twice.)
+
+If it shows more than 4, you've accidentally started extra copies. Kill them all and restart:
 
 ```bat
 taskkill /F /IM python.exe

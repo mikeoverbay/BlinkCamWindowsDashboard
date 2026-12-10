@@ -1,5 +1,5 @@
 @echo off
-cd /d C:\BlinkDVR
+cd /d "%~dp0"
 call venv\Scripts\activate
 python arm_control.py enable "Outdoor 4 - front"
 python arm_control.py enable "Outdoor 4 - back door"
